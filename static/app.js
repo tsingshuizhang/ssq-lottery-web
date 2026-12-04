@@ -698,7 +698,9 @@ async function checkTickets() {
 /* ---------------- 拍照/上传识别（浏览器端 OCR，按需加载 Tesseract.js） ----------------
  *
  * OCR 容错规则总览（彩票票面实测踩坑沉淀，改动解析逻辑前请先读）：
- *  1. 图片预处理：放大至约 2000px 宽 + 灰度 + 二值化；票面偏亮，阈值取全图均值 × 0.85。
+ *  1. 图片预处理：识别前先框选号码区域（cropWrap，避开“红球:/蓝球:”标签与背景——
+ *     标签与首号粘连会被白名单整团丢弃，是手机端漏号的主因）；裁剪后放大至约 2000px 宽
+ *     （小区域最多 4 倍，笔画更粗）+ 灰度 + 二值化，阈值取区域均值 × 0.85。
  *  2. 识别参数：字符白名单为数字 + 中英文括号（保留 "[2倍]" 括号结构以便剥离倍数），
  *     PSM=6（按整块文本识别），减少杂字干扰；
  *     Tesseract v5 用 setParameters（对象），v4 用 setParameter（键值对），按可用 API 自适应。
@@ -754,14 +756,39 @@ function loadTesseract() {
   return tesseractLoading;
 }
 
-/** 放大 + 灰度 + 二值化（source 为 ImageBitmap 或 HTMLImageElement） */
-function binarize(source, w0, h0) {
-  const scale = Math.min(3, Math.max(1, 2000 / w0));
+/** 解码图片文件：优先 createImageBitmap 并显式应用 EXIF 方向——手机相册照片常带
+ * 旋转标记，部分浏览器把 <img> 画进 canvas 时按原始像素方向绘制，票面会横躺导致 OCR 失败。
+ */
+async function decodeImage(file) {
+  if (window.createImageBitmap) {
+    try {
+      return await createImageBitmap(file, { imageOrientation: "from-image" });
+    } catch (e) { /* 回退到 <img> 解码 */ }
+  }
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("图片读取失败")); };
+    img.src = url;
+  });
+}
+
+function imgW(s) { return s.naturalWidth || s.width; }
+function imgH(s) { return s.naturalHeight || s.height; }
+
+/** 区域预处理：裁剪（rect 为原图坐标，null 为整张）+ 放大 + 灰度 + 二值化。
+ * 小区域最多放大 4 倍——框选号码区后文字笔画更粗，识别率显著提升。 */
+function preprocessRegion(source, rect) {
+  const sx = rect ? rect.x : 0, sy = rect ? rect.y : 0;
+  const sw = rect ? rect.w : imgW(source);
+  const sh = rect ? rect.h : imgH(source);
+  const scale = Math.min(4, Math.max(1, 2000 / sw));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(w0 * scale);
-  canvas.height = Math.round(h0 * scale);
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
   const ctx = canvas.getContext("2d");
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
   const im = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const d = im.data;
   const gray = new Uint8Array(canvas.width * canvas.height);
@@ -778,35 +805,6 @@ function binarize(source, w0, h0) {
   }
   ctx.putImageData(im, 0, 0);
   return canvas;
-}
-
-/** 图片预处理：放大 + 灰度 + 二值化，显著提升票面数字识别率。
- * 优先用 createImageBitmap 显式应用 EXIF 方向——手机相册照片常带旋转标记，
- * 部分浏览器把 <img> 画进 canvas 时按原始像素方向绘制，票面会横躺导致 OCR 失败。
- */
-async function preprocessImage(file) {
-  if (window.createImageBitmap) {
-    try {
-      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
-      const canvas = binarize(bmp, bmp.width, bmp.height);
-      if (bmp.close) bmp.close();
-      return canvas;
-    } catch (e) { /* 回退到 <img> 解码 */ }
-  }
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const canvas = binarize(img, img.naturalWidth, img.naturalHeight);
-      URL.revokeObjectURL(url);
-      resolve(canvas);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("图片读取失败"));
-    };
-    img.src = url;
-  });
 }
 
 /** OCR 常见误读修正：O→0、l/I/|→1、Z→2、S→5、B→8、G→6 */
@@ -899,9 +897,13 @@ function formatBetString(bet) {
     : bet.reds.map(pad).join(" ") + " + " + bet.blues.map(pad).join(" ");
 }
 
-/** 去掉 OCR 常见干扰文本：括号/方括号内的倍数、备注等（如 [1倍]、（1倍））。 */
+/** 去掉 OCR 常见干扰文本：括号/方括号内的倍数、备注等（如 [1倍]、（1倍））；
+ * 再清除括号不配对的残留碎片 token（如 "247)" ← "[2倍]" 丢了开括号），
+ * 防止碎片使真正的号码行被“纯号码行”判定误杀。 */
 function stripBrackets(text) {
-  return text.replace(/[【\[(（].*?[】\])）]/g, " ");
+  return text
+    .replace(/[【\[(（].*?[】\])）]/g, " ")
+    .replace(/[^\s]*[【\[\]（）()][^\s]*/g, " ");
 }
 
 /** 判断文本行是否全为可延续的红球数字行（无中文、数字均在 1-33）。 */
@@ -1089,6 +1091,23 @@ function issueCandidates(line) {
   return out;
 }
 
+/** 从“疑似标签与首号粘连”的行首 3 位 token 中抢救号码：
+ * 票面“红球:01”常被读成一个 3 位数（如 "301"），其余号码完整。
+ * 规则：行首恰有一个 3 位 token、其后所有 token 都是 1-33 的有效号码且 ≥5 个、
+ * 该 token 的末两位在 1-33 内 → 把末两位当作被粘连的首号；否则返回 null（放弃）。 */
+function salvageGluedLeadingNum(line) {
+  const cleaned = cleanOcrLine(stripBrackets(line))
+    .replace(/20\d{2}\s*[-/年.]\s*\d{1,2}\s*[-/月.]\s*\d{1,2}\s*日?/g, " ").trim();
+  const toks = cleaned.match(/\d+/g) || [];
+  if (toks.length < 6) return null;
+  const [head, ...rest] = toks;
+  if (head.length !== 3) return null;
+  if (!rest.every((t) => t.length <= 2 && Number(t) >= 1 && Number(t) <= 33)) return null;
+  const glued = Number(head.slice(1));
+  if (glued < 1 || glued > 33) return null;
+  return [glued, ...rest.map(Number)];
+}
+
 /** 无标签“红蓝分行”解析：红球一行（≥6 个号）、蓝球紧邻下一行（数字全 ≤16），合并成一注。
  *
  * 适用：数字白名单把“红球:/蓝球:”标签吃掉、红蓝两行又落在同一版面段落（无空行分隔），
@@ -1096,9 +1115,9 @@ function issueCandidates(line) {
  * 必须放在行内解析之后调用，避免把两行独立的单式票误并成一注复式。
  */
 function parseStackedRedBlue(lines) {
-  // 非纯号码行置 null，作为段落分隔
+  // 非纯号码行先尝试“标签粘连首号”抢救，救不了置 null 作为段落分隔
   const lineNums = lines.map((l) =>
-    isCleanNumberLine(l) ? extractNums(stripBrackets(l)) : null);
+    isCleanNumberLine(l) ? extractNums(stripBrackets(l)) : salvageGluedLeadingNum(l));
   const bets = [], partials = [];
   let i = 0;
   while (i < lineNums.length) {
@@ -1215,12 +1234,66 @@ function parseOcrText(text, validIssues) {
   return { issue, bets: [], partials: stacked.partials };
 }
 
+/* ---- 识别前裁剪框选：先框选号码区域再 OCR，避开标签/背景干扰 ---- */
+
+let cropState = null;  // { bmp, canvas, previewScale, rect, dragging, start }
+
+function drawCropPreview() {
+  const { bmp, canvas, rect } = cropState;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  if (rect) {
+    // 选中区域外的半透明遮罩 + 红框
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(0, 0, canvas.width, rect.y);
+    ctx.fillRect(0, rect.y + rect.h, canvas.width, canvas.height - rect.y - rect.h);
+    ctx.fillRect(0, rect.y, rect.x, rect.h);
+    ctx.fillRect(rect.x + rect.w, rect.y, canvas.width - rect.x - rect.w, rect.h);
+    ctx.strokeStyle = "#e53935";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+  }
+}
+
+function cropPos(e) {
+  const r = cropState.canvas.getBoundingClientRect();
+  const kx = cropState.canvas.width / r.width;
+  const ky = cropState.canvas.height / r.height;
+  return {
+    x: Math.min(Math.max(e.clientX - r.left, 0), r.width) * kx,
+    y: Math.min(Math.max(e.clientY - r.top, 0), r.height) * ky,
+  };
+}
+
+/** 拍照/上传后的入口：解码图片并进入裁剪框选 */
 async function ocrPhoto(file) {
+  try {
+    $("ckStatus").textContent = "正在载入图片…";
+    const bmp = await decodeImage(file);
+    const canvas = $("cropCanvas");
+    const maxW = Math.min(720, window.innerWidth - 40);
+    const previewScale = Math.min(1, maxW / imgW(bmp));
+    canvas.width = Math.round(imgW(bmp) * previewScale);
+    canvas.height = Math.round(imgH(bmp) * previewScale);
+    cropState = { bmp, canvas, previewScale, rect: null, dragging: false, start: null };
+    drawCropPreview();
+    $("cropWrap").hidden = false;
+    $("cropWrap").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("ckStatus").textContent =
+      "已载入照片：拖框选中号码区域后点「识别选中区域」（识别率最高），或直接「识别整张」";
+  } catch (e) {
+    $("ckStatus").textContent = "图片读取失败：" + e.message + "，可改为手动输入";
+  }
+}
+
+/** 对指定区域（原图坐标，null 为整张）做预处理 + OCR + 解析回填 */
+async function recognizeRegion(bmp, rect) {
   $("ckStatus").textContent = "正在加载识别引擎（首次需几秒）…";
   try {
     await loadTesseract();
     $("ckStatus").textContent = "正在预处理图片…";
-    const canvas = await preprocessImage(file);
+    const canvas = preprocessRegion(bmp, rect);
     const worker = await Tesseract.createWorker("eng");
     // v5 用 setParameters（对象）；v4 用 setParameter（键值对），按可用 API 自适应
     // 白名单含中英文括号：保留 "[2倍]" 的括号结构，让 stripBrackets 能把倍数整体剥掉，
@@ -1249,7 +1322,7 @@ async function ocrPhoto(file) {
     const { issue, bets, partials } = parseOcrText(data.text || "", validIssues);
     if (issue) $("ckIssue").value = issue;
     if (!bets.length) {
-      // 识别失败时展开原文面板，方便用户核对/反馈
+      // 未识别出号码：展开原文面板，保留裁剪区便于重新框选
       if ($("ckRawWrap")) $("ckRawWrap").open = true;
       if (partials && partials.length) {
         // 近似命中（如红球漏识别一个）：预填结果让用户补齐，比全部手输省事
@@ -1259,9 +1332,11 @@ async function ocrPhoto(file) {
         return;
       }
       $("ckStatus").textContent = (issue ? `已识别期号 ${issue}，但` : "") +
-        "未能识别出有效号码——请对准号码区域、票面放平重拍，或对照下方识别原文手动输入";
+        "未能识别出有效号码——可重新框选（只留号码行、避开标签与背景）再试，或对照下方识别原文手动输入";
       return;
     }
+    $("cropWrap").hidden = true;
+    cropState = null;
     $("ckBets").value = bets.join("\n");
     $("ckStatus").textContent =
       (issue ? `已识别期号 ${issue}、` : "") +
@@ -1270,6 +1345,56 @@ async function ocrPhoto(file) {
     $("ckStatus").textContent = "识别失败：" + e.message + "，可改为手动输入";
   }
 }
+
+/* 裁剪交互：拖框选择 */
+$("cropCanvas").addEventListener("pointerdown", (e) => {
+  if (!cropState) return;
+  e.preventDefault();
+  try { cropState.canvas.setPointerCapture(e.pointerId); } catch (err) { /* 某些浏览器合成事件会抛错，忽略 */ }
+  cropState.start = cropPos(e);
+  cropState.rect = null;
+  cropState.dragging = true;
+  drawCropPreview();
+});
+$("cropCanvas").addEventListener("pointermove", (e) => {
+  if (!cropState || !cropState.dragging) return;
+  const p = cropPos(e), s = cropState.start;
+  cropState.rect = {
+    x: Math.min(s.x, p.x),
+    y: Math.min(s.y, p.y),
+    w: Math.abs(p.x - s.x),
+    h: Math.abs(p.y - s.y),
+  };
+  drawCropPreview();
+});
+["pointerup", "pointercancel"].forEach((ev) =>
+  $("cropCanvas").addEventListener(ev, () => {
+    if (!cropState) return;
+    cropState.dragging = false;
+    // 过小的框视为误触
+    if (cropState.rect && (cropState.rect.w < 12 || cropState.rect.h < 12)) {
+      cropState.rect = null;
+      drawCropPreview();
+    }
+  }));
+
+$("btnCropGo").addEventListener("click", () => {
+  if (!cropState) return;
+  if (!cropState.rect) {
+    $("ckStatus").textContent = "请先在图片上拖框选中号码区域，或点「识别整张」";
+    return;
+  }
+  const s = cropState.previewScale, r = cropState.rect;
+  recognizeRegion(cropState.bmp, { x: r.x / s, y: r.y / s, w: r.w / s, h: r.h / s });
+});
+$("btnCropFull").addEventListener("click", () => {
+  if (cropState) recognizeRegion(cropState.bmp, null);
+});
+$("btnCropCancel").addEventListener("click", () => {
+  $("cropWrap").hidden = true;
+  cropState = null;
+  $("ckStatus").textContent = "";
+});
 
 $("btnCheck").addEventListener("click", checkTickets);
 // 拍照：带 capture="environment"，手机端直接调起相机

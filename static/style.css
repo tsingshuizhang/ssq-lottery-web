@@ -280,3 +280,13 @@ table.recent td:first-child { color: var(--muted); }
   box-shadow: 0 0 0 2px #f5c518, 0 0 8px rgba(245, 197, 24, .65);
   font-weight: 800;
 }
+
+/* 识别前裁剪框选 */
+.crop-wrap { margin-top: 12px; }
+#cropCanvas {
+  display: block; max-width: 100%; height: auto;
+  border: 1px solid var(--border); border-radius: 8px;
+  touch-action: none; cursor: crosshair; user-select: none;
+  -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.crop-wrap .ck-actions { margin-top: 8px; }

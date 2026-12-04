@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>双色球 · 历史数据分析与号码推荐</title>
-  <link rel="stylesheet" href="style.css?v=20261204">
+  <link rel="stylesheet" href="style.css?v=20261204d">
 </head>
 <body>
   <header class="site-header">
@@ -49,7 +49,7 @@
     <!-- 中奖查询 -->
     <section class="panel">
       <h2>中奖查询 <small>（输入期号和彩票号码，对照开奖结果算奖级）</small></h2>
-      <p class="legend">📷 支持拍照或从相册上传票面照片：镜头对准投注号码区域、票面放平、避免反光，识别率更高；识别结果请核对后再查询。支持单式与复式（红球 7-20 个、蓝球 1-16 个）。</p>
+      <p class="legend">📷 支持拍照或从相册上传票面照片；选好照片后可先框选号码区域再识别，准确率更高。识别结果请核对后再查询。支持单式与复式（红球 7-20 个、蓝球 1-16 个）。</p>
       <div class="check-form">
         <label class="ck-issue">期号
           <input id="ckIssue" type="text" inputmode="numeric" placeholder="如 2026132">
@@ -65,6 +65,15 @@
           <input id="ckUpload" type="file" accept="image/*" hidden>
         </div>
         <span id="ckStatus" class="status"></span>
+        <div id="cropWrap" class="crop-wrap" hidden>
+          <p class="legend">✂️ 在图片上拖框选中投注号码区域（只留红球/蓝球行，避开“红球:/蓝球:”标签与背景），识别率最高。</p>
+          <canvas id="cropCanvas"></canvas>
+          <div class="ck-actions">
+            <button id="btnCropGo" class="btn primary">✂️ 识别选中区域</button>
+            <button id="btnCropFull" class="btn ghost">识别整张</button>
+            <button id="btnCropCancel" class="btn ghost">取消</button>
+          </div>
+        </div>
       </div>
       <details id="ckRawWrap" class="ck-raw" hidden>
         <summary>查看识别原文（核对用）</summary>
@@ -168,6 +177,6 @@
     <p>⚠️ 每期开奖均为独立随机事件，历史数据不影响未来结果。本页面仅供娱乐参考，不构成投注建议，请理性购彩。</p>
   </footer>
 
-  <script src="app.js?v=20261204b"></script>
+  <script src="app.js?v=20261204d"></script>
 </body>
 </html>

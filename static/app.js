@@ -754,37 +754,57 @@ function loadTesseract() {
   return tesseractLoading;
 }
 
-/** 图片预处理：放大 + 灰度 + 二值化，显著提升票面数字识别率 */
-function preprocessImage(file) {
+/** 放大 + 灰度 + 二值化（source 为 ImageBitmap 或 HTMLImageElement） */
+function binarize(source, w0, h0) {
+  const scale = Math.min(3, Math.max(1, 2000 / w0));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(w0 * scale);
+  canvas.height = Math.round(h0 * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const im = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = im.data;
+  const gray = new Uint8Array(canvas.width * canvas.height);
+  let sum = 0;
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    gray[j] = g;
+    sum += g;
+  }
+  const thr = (sum / gray.length) * 0.85;  // 票面偏亮，阈值略低于均值
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    const v = gray[j] > thr ? 255 : 0;
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  ctx.putImageData(im, 0, 0);
+  return canvas;
+}
+
+/** 图片预处理：放大 + 灰度 + 二值化，显著提升票面数字识别率。
+ * 优先用 createImageBitmap 显式应用 EXIF 方向——手机相册照片常带旋转标记，
+ * 部分浏览器把 <img> 画进 canvas 时按原始像素方向绘制，票面会横躺导致 OCR 失败。
+ */
+async function preprocessImage(file) {
+  if (window.createImageBitmap) {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const canvas = binarize(bmp, bmp.width, bmp.height);
+      if (bmp.close) bmp.close();
+      return canvas;
+    } catch (e) { /* 回退到 <img> 解码 */ }
+  }
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(3, Math.max(1, 2000 / img.width));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const canvas = binarize(img, img.naturalWidth, img.naturalHeight);
       URL.revokeObjectURL(url);
-      const im = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const d = im.data;
-      const gray = new Uint8Array(canvas.width * canvas.height);
-      let sum = 0;
-      for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-        const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        gray[j] = g;
-        sum += g;
-      }
-      const thr = (sum / gray.length) * 0.85;  // 票面偏亮，阈值略低于均值
-      for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-        const v = gray[j] > thr ? 255 : 0;
-        d[i] = d[i + 1] = d[i + 2] = v;
-      }
-      ctx.putImageData(im, 0, 0);
       resolve(canvas);
     };
-    img.onerror = () => reject(new Error("图片读取失败"));
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("图片读取失败"));
+    };
     img.src = url;
   });
 }
@@ -1216,8 +1236,10 @@ async function ocrPhoto(file) {
     const { issue, bets } = parseOcrText(data.text || "", validIssues);
     if (issue) $("ckIssue").value = issue;
     if (!bets.length) {
+      // 识别失败时展开原文面板，方便用户核对/反馈
+      if ($("ckRawWrap")) $("ckRawWrap").open = true;
       $("ckStatus").textContent = (issue ? `已识别期号 ${issue}，但` : "") +
-        "未能识别出有效号码——请对准号码区域、票面放平重拍，或手动输入";
+        "未能识别出有效号码——请对准号码区域、票面放平重拍，或对照下方识别原文手动输入";
       return;
     }
     $("ckBets").value = bets.join("\n");

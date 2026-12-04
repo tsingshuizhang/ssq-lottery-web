@@ -1099,7 +1099,7 @@ function parseStackedRedBlue(lines) {
   // 非纯号码行置 null，作为段落分隔
   const lineNums = lines.map((l) =>
     isCleanNumberLine(l) ? extractNums(stripBrackets(l)) : null);
-  const bets = [];
+  const bets = [], partials = [];
   let i = 0;
   while (i < lineNums.length) {
     if (!lineNums[i]) { i++; continue; }
@@ -1114,7 +1114,17 @@ function parseStackedRedBlue(lines) {
       for (let k = p; k < j && !done; k++) {
         const reds = [...new Set(lineNums.slice(p, k + 1).flat())].sort((a, b) => a - b);
         if (reds.length > 20) break;
-        if (reds.length < 6 || !reds.some((n) => n > 16)) continue;
+        if (reds.length < 6 || !reds.some((n) => n > 16)) {
+          // 近似命中：5 个红球（标签把第一个号吃掉/照片截掉一个）+ 合法蓝球段，
+          // 无法补全号码，记下来由界面预填并提示用户核对补齐
+          if (reds.length === 5 && reds.some((n) => n > 16) && k + 1 <= j) {
+            const blues = [...new Set(lineNums.slice(k + 1, j + 1).flat())].sort((a, b) => a - b);
+            if (blues.length >= 1 && blues.length <= 16 && !blues.some((n) => n > 16)) {
+              partials.push(reds.map(pad).join(" ") + " + " + blues.map(pad).join(" "));
+            }
+          }
+          continue;
+        }
         for (let m = k + 1; m <= j; m++) {
           const blues = [...new Set(lineNums.slice(k + 1, m + 1).flat())].sort((a, b) => a - b);
           if (blues.length > 16 || blues.some((n) => n > 16)) break;
@@ -1128,7 +1138,7 @@ function parseStackedRedBlue(lines) {
     }
     i = j + 1;
   }
-  return bets;
+  return { bets, partials };
 }
 
 /** 从 OCR 全文中提取开奖期号与候选投注（去重）。
@@ -1194,12 +1204,15 @@ function parseOcrText(text, validIssues) {
   if (bets.length) return { issue, bets };
 
   // 3. 红蓝分行解析（蓝复式等红球/蓝球各占一行的票面）
-  const stackedBets = parseStackedRedBlue(candidateLines);
-  if (stackedBets.length) return { issue, bets: stackedBets };
+  const stacked = parseStackedRedBlue(candidateLines);
+  if (stacked.bets.length) return { issue, bets: stacked.bets };
 
   // 4. 最后兜底：数字块版面解析（红球多行折行时跨块合并）
   const blockBets = parseByBlocks(candidateParas);
-  return { issue, bets: blockBets || [] };
+  if (blockBets && blockBets.length) return { issue, bets: blockBets };
+
+  // 全部失败时带回近似命中（如 5 个红球 + 合法蓝球），由界面预填并提示补齐
+  return { issue, bets: [], partials: stacked.partials };
 }
 
 async function ocrPhoto(file) {
@@ -1233,11 +1246,18 @@ async function ocrPhoto(file) {
     // 用本地开奖期号表校验 OCR 期号候选（防伪票号/流水号串误认）；取不到则不校验
     const draws = await getDraws().catch(() => null);
     const validIssues = draws ? new Set(draws.map((d) => String(d.issue))) : null;
-    const { issue, bets } = parseOcrText(data.text || "", validIssues);
+    const { issue, bets, partials } = parseOcrText(data.text || "", validIssues);
     if (issue) $("ckIssue").value = issue;
     if (!bets.length) {
       // 识别失败时展开原文面板，方便用户核对/反馈
       if ($("ckRawWrap")) $("ckRawWrap").open = true;
+      if (partials && partials.length) {
+        // 近似命中（如红球漏识别一个）：预填结果让用户补齐，比全部手输省事
+        $("ckBets").value = partials.join("\n");
+        $("ckStatus").textContent = (issue ? `已识别期号 ${issue}，` : "") +
+          `识别到 ${partials.length} 注但不完整（红球可能漏识别，已预填）——请对照票面核对补齐后再点「查询是否中奖」`;
+        return;
+      }
       $("ckStatus").textContent = (issue ? `已识别期号 ${issue}，但` : "") +
         "未能识别出有效号码——请对准号码区域、票面放平重拍，或对照下方识别原文手动输入";
       return;

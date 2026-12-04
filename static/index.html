@@ -49,7 +49,7 @@
     <!-- 中奖查询 -->
     <section class="panel">
       <h2>中奖查询 <small>（输入期号和彩票号码，对照开奖结果算奖级）</small></h2>
-      <p class="legend">📷 拍照技巧：镜头对准投注号码区域、票面放平、避免反光，识别率更高；识别结果请核对后再查询。支持单式与复式（红球 7-20 个、蓝球 1-16 个）。</p>
+      <p class="legend">📷 支持拍照或从相册上传票面照片：镜头对准投注号码区域、票面放平、避免反光，识别率更高；识别结果请核对后再查询。支持单式与复式（红球 7-20 个、蓝球 1-16 个）。</p>
       <div class="check-form">
         <label class="ck-issue">期号
           <input id="ckIssue" type="text" inputmode="numeric" placeholder="如 2026132">
@@ -60,7 +60,9 @@
         <div class="ck-actions">
           <button id="btnCheck" class="btn primary">🔍 查询是否中奖</button>
           <button id="btnOcr" class="btn ghost">📷 拍照识别号码</button>
+          <button id="btnOcrUpload" class="btn ghost">🖼️ 上传图片识别</button>
           <input id="ckPhoto" type="file" accept="image/*" capture="environment" hidden>
+          <input id="ckUpload" type="file" accept="image/*" hidden>
         </div>
         <span id="ckStatus" class="status"></span>
       </div>

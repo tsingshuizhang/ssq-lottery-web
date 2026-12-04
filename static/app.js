@@ -695,7 +695,24 @@ async function checkTickets() {
   }
 }
 
-/* ---------------- 拍照识别（浏览器端 OCR，按需加载 Tesseract.js） ---------------- */
+/* ---------------- 拍照/上传识别（浏览器端 OCR，按需加载 Tesseract.js） ----------------
+ *
+ * OCR 容错规则总览（彩票票面实测踩坑沉淀，改动解析逻辑前请先读）：
+ *  1. 图片预处理：放大至约 2000px 宽 + 灰度 + 二值化；票面偏亮，阈值取全图均值 × 0.85。
+ *  2. 识别参数：字符白名单仅 " 0123456789"，PSM=6（按整块文本识别），减少杂字干扰；
+ *     Tesseract v5 用 setParameters（对象），v4 用 setParameter（键值对），按可用 API 自适应。
+ *  3. 字母误读映射（cleanOcrLine）：O/Q→0、l/I/|/!→1、Z→2、S→5、B→8、G→6，
+ *     中文标点（，。、；）归一为空格。
+ *  4. 日期剥离（extractNums）：先剔除 20XX-XX-XX 形式的日期，防止年份/日期被当成号码。
+ *  5. 粘连拆分（extractNums）：恰好 4 位的数字串多为两个号码粘连（如 "3104" ← "31-04"
+ *     横杠被 OCR 读丢），两半都在 1-33 内才拆开；>4 位的长串（期号、机号、条码）整体忽略。
+ *  6. 期号：取票面第一个 20XXXXX 形式的 7 位数字；该行从投注解析中剔除，
+ *     防止期号与页脚开奖号码污染投注区。
+ *  7. 投注解析三级回退（parseOcrText）：
+ *     ① 标签解析——按“红球/蓝球/红胆/红拖”等字样定位（parseByLabels）；
+ *     ② 版面块解析——按空行分段，从末尾找“全 ≤16 且非单独倍数”的块作蓝球（parseByBlocks）；
+ *     ③ 行内解析——一行一注，无 '+' 时最后一个数字作蓝球（extractBetsFromLine）。
+ */
 
 let tesseractLoading = null;
 
@@ -1110,10 +1127,15 @@ async function ocrPhoto(file) {
 }
 
 $("btnCheck").addEventListener("click", checkTickets);
+// 拍照：带 capture="environment"，手机端直接调起相机
 $("btnOcr").addEventListener("click", () => $("ckPhoto").click());
-$("ckPhoto").addEventListener("change", (e) => {
-  if (e.target.files[0]) ocrPhoto(e.target.files[0]);
-  e.target.value = "";
+// 上传：不带 capture，手机端弹「相册/文件」选择器，桌面端打开文件对话框
+$("btnOcrUpload").addEventListener("click", () => $("ckUpload").click());
+["ckPhoto", "ckUpload"].forEach((id) => {
+  $(id).addEventListener("change", (e) => {
+    if (e.target.files[0]) ocrPhoto(e.target.files[0]);
+    e.target.value = "";
+  });
 });
 // 期号默认填最新一期
 getDraws().then((d) => {

@@ -699,19 +699,25 @@ async function checkTickets() {
  *
  * OCR 容错规则总览（彩票票面实测踩坑沉淀，改动解析逻辑前请先读）：
  *  1. 图片预处理：放大至约 2000px 宽 + 灰度 + 二值化；票面偏亮，阈值取全图均值 × 0.85。
- *  2. 识别参数：字符白名单仅 " 0123456789"，PSM=6（按整块文本识别），减少杂字干扰；
+ *  2. 识别参数：字符白名单为数字 + 中英文括号（保留 "[2倍]" 括号结构以便剥离倍数），
+ *     PSM=6（按整块文本识别），减少杂字干扰；
  *     Tesseract v5 用 setParameters（对象），v4 用 setParameter（键值对），按可用 API 自适应。
  *  3. 字母误读映射（cleanOcrLine）：O/Q→0、l/I/|/!→1、Z→2、S→5、B→8、G→6，
  *     中文标点（，。、；）归一为空格。
  *  4. 日期剥离（extractNums）：先剔除 20XX-XX-XX 形式的日期，防止年份/日期被当成号码。
  *  5. 粘连拆分（extractNums）：恰好 4 位的数字串多为两个号码粘连（如 "3104" ← "31-04"
  *     横杠被 OCR 读丢），两半都在 1-33 内才拆开；>4 位的长串（期号、机号、条码）整体忽略。
- *  6. 期号：取票面第一个 20XXXXX 形式的 7 位数字；该行从投注解析中剔除，
- *     防止期号与页脚开奖号码污染投注区。
- *  7. 投注解析三级回退（parseOcrText）：
+ *  6. 期号（issueCandidates）：票面 20XXXXX 形式 7 位数字；"期"字被吃成数字会粘成 8 位
+ *     （取前 7 位，按月/日合法性排除压缩日期）；传入本地开奖期号表时优先选表内候选。
+ *  7. 纯号码行判定（isCleanNumberLine）：一行的所有数字 token 都能解释为 1-33 的号码
+ *     （防伪码/机号/日期行必含长串或超范围数字），是 ③④ 两级解析防垃圾混入的基础。
+ *  8. 投注解析四级回退（parseOcrText）：
  *     ① 标签解析——按“红球/蓝球/红胆/红拖”等字样定位（parseByLabels）；
- *     ② 版面块解析——按空行分段，从末尾找“全 ≤16 且非单独倍数”的块作蓝球（parseByBlocks）；
- *     ③ 行内解析——一行一注，无 '+' 时最后一个数字作蓝球（extractBetsFromLine）。
+ *     ② 行内解析——一行一注，无 '+' 时最后一个数字作蓝球（extractBetsFromLine）；
+ *     ③ 红蓝分行解析——纯号码红球行（≥6 个号）+ 紧邻纯号码蓝球行（全 ≤16）合并
+ *        （parseStackedRedBlue），兜底蓝复式等红蓝各占一行、标签被白名单吃掉的票面；
+ *     ④ 版面块解析——按空行分段，从末尾找“全 ≤16 且非单独倍数”的块作蓝球
+ *        （parseByBlocks），兜底红球多行折行的票面。
  */
 
 let tesseractLoading = null;
@@ -806,6 +812,25 @@ function extractNums(line) {
     }
   });
   return nums;
+}
+
+/** 判断一行是否是“纯号码行”：剥括号/日期后，所有数字 token 都能解释为 1-33 的号码
+ * （≤2 位在范围内，或 4 位粘连两半都在范围内），且至少有一个号码。
+ * 用于区分票面真正的号码行与防伪码/机号/日期等垃圾行——后者必含长数字串或超范围数字。
+ */
+function isCleanNumberLine(line) {
+  const cleaned = cleanOcrLine(stripBrackets(line))
+    .replace(/20\d{2}\s*[-/年.]\s*\d{1,2}\s*[-/月.]\s*\d{1,2}\s*日?/g, " ");
+  const toks = cleaned.match(/\d+/g) || [];
+  if (!toks.length) return false;
+  return toks.every((tok) => {
+    if (tok.length <= 2) { const n = Number(tok); return n >= 1 && n <= 33; }
+    if (tok.length === 4) {
+      const a = Number(tok.slice(0, 2)), b = Number(tok.slice(2));
+      return a >= 1 && a <= 33 && b >= 1 && b <= 33;
+    }
+    return false;
+  });
 }
 
 /** 从一行 OCR 文本中提取投注（支持单式、红复式、蓝复式、全复式）。
@@ -969,9 +994,10 @@ function isLikelyMultiplierGroup(lines, nums) {
  *   - 前面的块合并为红球。
  */
 function parseByBlocks(blocks) {
-  // 1. 去掉含期号行的块
+  // 1. 只保留“每行都是纯号码行”的块——防伪码/机号/日期等垃圾块含长数字串或
+  //    超范围数字，会被整行剔除，防止合并进红球区造成静默错号
   const groups = blocks
-    .filter((blk) => !/\b20\d{5}\b/.test(cleanOcrLine(stripBrackets(blk.join(" ")))))
+    .filter((blk) => blk.every(isCleanNumberLine))
     .map((blk) => {
       const nums = blk.flatMap((line) => extractNums(stripBrackets(line)))
         .filter((n) => n >= 1 && n <= 33);
@@ -1023,13 +1049,76 @@ function parseByLabels(lines) {
   return parseCompoundByLabels(lines);
 }
 
+/** 从一行 OCR 文本中按期号格式收集候选（按出现顺序）。
+ *
+ * 期号是 20XXXXX 形式的 7 位数字。数字白名单会把“期”等汉字吃成数字，
+ * 与期号粘连成 8 位串（如 "20261320" ← "第2026132期"+"期"读成 0），此时取前 7 位。
+ * 8 位压缩日期（如 "20261117" ← "2026-11-17" 横杠丢失）按月/日合法性排除。
+ */
+function issueCandidates(line) {
+  const cleaned = cleanOcrLine(line);
+  const out = [];
+  for (const m of cleaned.matchAll(/20\d{5,6}/g)) {
+    const tok = m[0];
+    if (tok.length === 7) {
+      out.push(tok);
+    } else if (!/^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(tok)) {
+      out.push(tok.slice(0, 7));
+    }
+  }
+  return out;
+}
+
+/** 无标签“红蓝分行”解析：红球一行（≥6 个号）、蓝球紧邻下一行（数字全 ≤16），合并成一注。
+ *
+ * 适用：数字白名单把“红球:/蓝球:”标签吃掉、红蓝两行又落在同一版面段落（无空行分隔），
+ * 导致标签解析与块解析都失效的票面（典型：蓝复式票）。
+ * 必须放在行内解析之后调用，避免把两行独立的单式票误并成一注复式。
+ */
+function parseStackedRedBlue(lines) {
+  // 非纯号码行置 null，作为段落分隔
+  const lineNums = lines.map((l) =>
+    isCleanNumberLine(l) ? extractNums(stripBrackets(l)) : null);
+  const bets = [];
+  let i = 0;
+  while (i < lineNums.length) {
+    if (!lineNums[i]) { i++; continue; }
+    // 连续纯号码行构成一个候选段落 [i..j]
+    let j = i;
+    while (j + 1 < lineNums.length && lineNums[j + 1]) j++;
+    // 段落内贪心切分：最短红球段（累计 ≥6 个号且含 >16）+ 最短蓝球段（全 ≤16），
+    // 逐注消费，兼容红球折行（如 6+2）与一段多注
+    let p = i;
+    while (p <= j) {
+      let done = false;
+      for (let k = p; k < j && !done; k++) {
+        const reds = [...new Set(lineNums.slice(p, k + 1).flat())].sort((a, b) => a - b);
+        if (reds.length > 20) break;
+        if (reds.length < 6 || !reds.some((n) => n > 16)) continue;
+        for (let m = k + 1; m <= j; m++) {
+          const blues = [...new Set(lineNums.slice(k + 1, m + 1).flat())].sort((a, b) => a - b);
+          if (blues.length > 16 || blues.some((n) => n > 16)) break;
+          bets.push(reds.map(pad).join(" ") + " + " + blues.map(pad).join(" "));
+          p = m + 1;
+          done = true;
+          break;
+        }
+      }
+      if (!done) break;
+    }
+    i = j + 1;
+  }
+  return bets;
+}
+
 /** 从 OCR 全文中提取开奖期号与候选投注（去重）。
  *
- * 期号取票面上第一个 20XXXXX 形式的 7 位数字。
+ * 期号取票面 20XXXXX 形式的 7 位数字（兼容 8 位粘连，见 issueCandidates）；
+ * 传入 validIssues（本地开奖期号集合）时优先选表内候选，防伪票号/流水号串误认。
  * 投注区不再假设“一定在期号行之前”——不同彩票票面期号可能在上、在中或在下；
- * 因此解析使用“除期号段落外的所有段落”，依靠空行分隔的版面块和“红球/蓝球/红胆/红拖”等强标签定位投注。
+ * 因此解析使用“除期号行外的所有行/段落”，依靠空行分隔的版面块和“红球/蓝球/红胆/红拖”等强标签定位投注。
  */
-function parseOcrText(text) {
+function parseOcrText(text, validIssues) {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
 
   // 按空行分割成段落（保留票面区块结构），每个段落是行的数组
@@ -1038,15 +1127,22 @@ function parseOcrText(text) {
     .map((p) => p.split("\n").map((l) => l.trim()).filter(Boolean))
     .filter((blk) => blk.length > 0);
 
-  // 期号按行检测；只把包含期号的那一行从后续解析中移除，而不是整个段落
-  let issue = null, issueLineIdx = -1;
+  // 期号按行收集候选；优先取本地开奖表内已有的期号
+  const hits = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = cleanOcrLine(lines[i]).match(/\b20\d{5}\b/);
-    if (m) {
-      issue = m[0];
-      issueLineIdx = i;
-      break;
+    const cands = issueCandidates(lines[i]);
+    if (cands.length) hits.push({ idx: i, cands });
+  }
+  let issue = null, issueLineIdx = -1;
+  if (validIssues) {
+    for (const h of hits) {
+      const c = h.cands.find((x) => validIssues.has(x));
+      if (c) { issue = c; issueLineIdx = h.idx; break; }
     }
+  }
+  if (!issue && hits.length) {
+    issue = hits[0].cands[0];
+    issueLineIdx = hits[0].idx;
   }
   const candidateLines = issueLineIdx >= 0
     ? lines.slice(0, issueLineIdx).concat(lines.slice(issueLineIdx + 1))
@@ -1054,7 +1150,7 @@ function parseOcrText(text) {
 
   // 段落中只过滤掉期号行，保留同一段落内的其它投注相关行
   const candidateParas = paragraphs
-    .map((blk) => blk.filter((line) => !/\b20\d{5}\b/.test(cleanOcrLine(line))))
+    .map((blk) => blk.filter((line) => issueCandidates(line).length === 0))
     .filter((blk) => blk.length > 0);
 
   // 1. 优先按“红球/蓝球/红胆/红拖”等标签解析
@@ -1063,13 +1159,7 @@ function parseOcrText(text) {
     return { issue, bets: labelBets };
   }
 
-  // 2. 无标签时尝试数字块版面解析（利用空行分隔的段落）
-  const blockBets = parseByBlocks(candidateParas);
-  if (blockBets && blockBets.length) {
-    return { issue, bets: blockBets };
-  }
-
-  // 3. 最后回退到行内解析
+  // 2. 回退到行内解析（一行一注）
   const seen = new Set();
   const bets = [];
   candidateLines.forEach((line) => {
@@ -1081,7 +1171,15 @@ function parseOcrText(text) {
       }
     });
   });
-  return { issue, bets };
+  if (bets.length) return { issue, bets };
+
+  // 3. 红蓝分行解析（蓝复式等红球/蓝球各占一行的票面）
+  const stackedBets = parseStackedRedBlue(candidateLines);
+  if (stackedBets.length) return { issue, bets: stackedBets };
+
+  // 4. 最后兜底：数字块版面解析（红球多行折行时跨块合并）
+  const blockBets = parseByBlocks(candidateParas);
+  return { issue, bets: blockBets || [] };
 }
 
 async function ocrPhoto(file) {
@@ -1092,8 +1190,10 @@ async function ocrPhoto(file) {
     const canvas = await preprocessImage(file);
     const worker = await Tesseract.createWorker("eng");
     // v5 用 setParameters（对象）；v4 用 setParameter（键值对），按可用 API 自适应
+    // 白名单含中英文括号：保留 "[2倍]" 的括号结构，让 stripBrackets 能把倍数整体剥掉，
+    // 否则倍数会被读成垃圾数字混进蓝球行
     const tessParams = {
-      tessedit_char_whitelist: " 0123456789",
+      tessedit_char_whitelist: " 0123456789[]()（）【】",
       tessedit_pageseg_mode: "6",
     };
     if (typeof worker.setParameters === "function") {
@@ -1110,7 +1210,10 @@ async function ocrPhoto(file) {
       $("ckRaw").textContent = data.text || "（空）";
       $("ckRawWrap").hidden = false;
     }
-    const { issue, bets } = parseOcrText(data.text || "");
+    // 用本地开奖期号表校验 OCR 期号候选（防伪票号/流水号串误认）；取不到则不校验
+    const draws = await getDraws().catch(() => null);
+    const validIssues = draws ? new Set(draws.map((d) => String(d.issue))) : null;
+    const { issue, bets } = parseOcrText(data.text || "", validIssues);
     if (issue) $("ckIssue").value = issue;
     if (!bets.length) {
       $("ckStatus").textContent = (issue ? `已识别期号 ${issue}，但` : "") +

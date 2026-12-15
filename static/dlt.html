@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>超级大乐透 · 历史数据分析与号码推荐</title>
+  <link rel="stylesheet" href="style.css?v=20261215">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <h1><span class="ball red demo">大</span><span class="ball red demo">乐</span><span class="ball blue demo">透</span>
+        历史数据分析与号码推荐</h1>
+      <p class="subtitle" id="dataRange">数据加载中…</p>
+      <p class="page-nav"><a href="index.html">🎱 双色球页面</a></p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- 祝贺横幅 -->
+    <div class="congrats-banner">
+      🎉 祝你早日中得大奖，1.7亿人民币在向你召唤！！！ 🎉
+      <div class="congrats-tip">小提示：大乐透一等奖单注奖金封顶 1000 万元（追加可至 1800 万），想中 1.7 亿需倍投或多注，祝好运！🍀</div>
+    </div>
+
+    <!-- 控制区 -->
+    <section class="panel controls">
+      <label>统计窗口
+        <select id="window">
+          <option value="20">最近 20 期</option>
+          <option value="30" selected>最近 30 期</option>
+          <option value="50">最近 50 期</option>
+          <option value="100">最近 100 期</option>
+        </select>
+      </label>
+      <button id="btnRecommend" class="btn primary">🎲 生成 10 组推荐号码</button>
+      <button id="btnUpdate" class="btn ghost">🔄 更新开奖数据</button>
+      <span id="status" class="status"></span>
+    </section>
+
+    <!-- 推荐结果 -->
+    <section class="panel" id="recSection" hidden>
+      <h2>推荐号码 <small>（加权概率模型：频率 50% + 遗漏 30% + 随机 20%）</small></h2>
+      <div id="picks" class="picks"></div>
+      <div class="rec-actions">
+        <button id="btnCopy" class="btn ghost">📋 复制全部号码</button>
+      </div>
+    </section>
+
+    <!-- 中奖查询 -->
+    <section class="panel">
+      <h2>中奖查询 <small>（输入期号和彩票号码，对照开奖结果算奖级）</small></h2>
+      <p class="legend">📷 支持拍照或从相册上传票面照片；选好照片后可先框选号码区域再识别，准确率更高。识别结果请核对后再查询。支持单式与复式（前区 6-20 个、后区 2-12 个）及前区胆拖。</p>
+      <div class="check-form">
+        <label class="ck-issue">期号
+          <input id="ckIssue" type="text" inputmode="numeric" placeholder="如 25140">
+        </label>
+        <label class="ck-bets-label">彩票号码（每行一注/复式/胆拖，格式：前区 + 后区）
+          <textarea id="ckBets" rows="4" placeholder="单式：01 05 12 18 23 + 07 09&#10;前区复式：01 05 12 18 23 30 + 07 09&#10;后区复式：01 05 12 18 23 + 07 09 11&#10;胆拖：03 | 01 05 12 18 23 + 07 09"></textarea>
+        </label>
+        <div class="ck-actions">
+          <button id="btnCheck" class="btn primary">🔍 查询是否中奖</button>
+          <button id="btnOcr" class="btn ghost">📷 拍照识别号码</button>
+          <button id="btnOcrUpload" class="btn ghost">🖼️ 上传图片识别</button>
+          <input id="ckPhoto" type="file" accept="image/*" capture="environment" hidden>
+          <input id="ckUpload" type="file" accept="image/*" hidden>
+        </div>
+        <span id="ckStatus" class="status"></span>
+        <div id="cropWrap" class="crop-wrap" hidden>
+          <p class="legend">✂️ 在图片上拖框选中投注号码区域（只留前区/后区号码行，避开“前区:/后区:”标签与背景），识别率最高。</p>
+          <canvas id="cropCanvas"></canvas>
+          <div class="ck-actions">
+            <button id="btnCropGo" class="btn primary">✂️ 识别选中区域</button>
+            <button id="btnCropFull" class="btn ghost">识别整张</button>
+            <button id="btnCropCancel" class="btn ghost">取消</button>
+          </div>
+        </div>
+      </div>
+      <details id="ckRawWrap" class="ck-raw" hidden>
+        <summary>查看识别原文（核对用）</summary>
+        <pre id="ckRaw"></pre>
+      </details>
+      <div id="ckResult"></div>
+    </section>
+
+    <!-- 统计分析 -->
+    <section class="panel">
+      <h2>冷热号统计 <small id="windowLabel"></small></h2>
+      <div class="cards">
+        <div class="card">
+          <h3 class="red-text">🔥 前区热号 TOP8</h3>
+          <div class="tags" id="hotRed"></div>
+        </div>
+        <div class="card">
+          <h3 class="blue-text">❄️ 前区冷号 TOP8</h3>
+          <div class="tags" id="coldRed"></div>
+        </div>
+        <div class="card">
+          <h3 class="blue-text">🔥 后区热号 TOP5</h3>
+          <div class="tags" id="hotBlue"></div>
+        </div>
+        <div class="card">
+          <h3 class="blue-text">❄️ 后区冷号 TOP5</h3>
+          <div class="tags" id="coldBlue"></div>
+        </div>
+      </div>
+
+      <h3>当前最大遗漏</h3>
+      <div class="omit">
+        <div><strong class="red-text">前区：</strong><span id="omitRed"></span></div>
+        <div><strong class="blue-text">后区：</strong><span id="omitBlue"></span></div>
+      </div>
+
+      <h3>奇偶分布</h3>
+      <div class="bar" id="oddEvenBar"></div>
+      <p class="legend" id="oddEvenLegend"></p>
+    </section>
+
+    <!-- 号码频率热力图 -->
+    <section class="panel">
+      <h2>号码频率热力图 <small>（颜色越深出现越多）</small></h2>
+      <h3 class="red-text">前区 1 - 35</h3>
+      <div class="grid" id="redGrid"></div>
+      <h3 class="blue-text" style="margin-top:16px">后区 1 - 12</h3>
+      <div class="grid" id="blueGrid"></div>
+    </section>
+
+    <!-- 最近开奖 -->
+    <section class="panel">
+      <h2>最近 10 期开奖</h2>
+      <div class="table-wrap">
+        <table class="recent">
+          <thead><tr><th>期号</th><th>开奖日期</th><th>前区</th><th>后区</th></tr></thead>
+          <tbody id="recentBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 历史回测 -->
+    <section class="panel">
+      <h2>历史回测 <small id="btLabel">（模型 vs 纯随机基线）</small></h2>
+      <p class="legend">每期仅用该期<b>之前</b>的数据训练，用 50 个不同种子各推荐 10 组（蒙特卡洛抽样），命中取平均±波动，排除单一种子的运气成分；随机基线为等量纯随机号码。种子固定，结果可复现。</p>
+      <div class="bt-controls">
+        <label>回测窗口
+          <select id="btWindow">
+            <option value="20" selected>最近 20 期</option>
+            <option value="30">最近 30 期</option>
+            <option value="50">最近 50 期</option>
+            <option value="100">最近 100 期</option>
+          </select>
+        </label>
+      </div>
+      <div class="cards">
+        <div class="card bt-card">
+          <h3 class="red-text">🎯 前区平均命中</h3>
+          <div class="bt-num" id="btAvg">–</div>
+        </div>
+        <div class="card bt-card">
+          <h3 class="red-text">🏆 前区单场最高</h3>
+          <div class="bt-num" id="btMax">–</div>
+        </div>
+        <div class="card bt-card">
+          <h3 class="blue-text">🔵 后区命中率</h3>
+          <div class="bt-num" id="btBlue">–</div>
+        </div>
+      </div>
+      <div class="table-wrap bt-scroll">
+        <table class="recent bt-table">
+          <thead><tr><th>期号</th><th>实际开奖</th><th>模型平均命中</th><th>随机平均命中</th></tr></thead>
+          <tbody id="btBody"></tbody>
+        </table>
+      </div>
+      <p class="legend">⚠️ 模型若优于随机基线不代表未来有效——历史命中好可能是过拟合或运气。每期开奖均为独立随机事件。</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>⚠️ 每期开奖均为独立随机事件，历史数据不影响未来结果。本页面仅供娱乐参考，不构成投注建议，请理性购彩。</p>
+  </footer>
+
+  <script src="dlt.js?v=20261215"></script>
+</body>
+</html>

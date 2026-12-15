@@ -293,3 +293,21 @@ table.recent td:first-child { color: var(--muted); }
   -webkit-user-select: none; -webkit-touch-callout: none;
 }
 .crop-wrap .ck-actions { margin-top: 8px; }
+
+/* ---------- 超级大乐透橙色主题（body.theme-dlt，与双色球红色主题区分） ---------- */
+body.theme-dlt {
+  --red: #e8720c;          /* 前区/主按钮：橙 */
+  --red-dark: #b3590a;
+}
+body.theme-dlt .site-header {
+  background: linear-gradient(135deg, #b8500a 0%, #e8720c 55%, #ffab4a 100%);
+}
+body.theme-dlt .ball.red {
+  background: radial-gradient(circle at 32% 30%, #ffb066, var(--red) 65%, var(--red-dark));
+}
+body.theme-dlt .congrats-banner {
+  background: linear-gradient(90deg, #b8500a, #e8720c 30%, #ffc233 55%, #e8720c 80%, #b8500a);
+  background-size: 200% 100%;
+  box-shadow: 0 4px 18px rgba(232, 114, 12, .45);
+}
+body.theme-dlt .congrats-tip { color: #ffedd6; }

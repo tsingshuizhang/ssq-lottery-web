@@ -42,6 +42,11 @@ body {
 .page-nav { margin-top: 8px; font-size: clamp(12px, 3.4vw, 14px); }
 .page-nav a { color: #fff; text-decoration: none; padding: 4px 12px; border: 1px solid rgba(255,255,255,.55); border-radius: 999px; }
 .page-nav a:hover { background: rgba(255,255,255,.18); }
+/* 导航按钮用对方页面的主题色：跨页跳转时有反差、更醒目 */
+.page-nav a.nav-ssq { background: #e60012; border-color: #ff8a80; font-weight: 700; }
+.page-nav a.nav-ssq:hover { background: #c4000f; }
+.page-nav a.nav-dlt { background: #e8720c; border-color: #ffc233; font-weight: 700; }
+.page-nav a.nav-dlt:hover { background: #c2610a; }
 
 /* ---------- 球（流式尺寸，适配各种分辨率） ---------- */
 .ball {
